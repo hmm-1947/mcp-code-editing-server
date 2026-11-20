@@ -100,23 +100,45 @@ def _short(raw: str) -> str:
         return "/".join(parts[-2:]) if len(parts) > 1 else str(target)
 
 
-_SENT: dict[tuple[str, str, int, int], str] = {}
+_SENT: dict[tuple[str, str, int, int], tuple[str, str]] = {}
 _SENT_MAX = 300
 
 
-def _already_sent(target: Path, start: int, end: int, body: str) -> bool:
-    """True when this exact range with this exact content was already returned
-    in this server session. Content-hashed, so any edit makes it read fresh."""
+def _rows_of(body: str) -> dict[int, str]:
+    rows: dict[int, str] = {}
+    for line in body.split("\n"):
+        number, _, text = line.partition(" ")
+        if number.isdigit():
+            rows[int(number)] = text
+    return rows
+
+
+def _sent_state(target: Path, start: int, end: int, body: str) -> tuple[str, str]:
+    """('same', '') when this exact range was already returned in this server session,
+    ('delta', rows) when only a few lines changed since then, else ('new', '')."""
     if os.environ.get("CODY_NOCACHE") == "1":
-        return False
+        return "new", ""
     digest = hashlib.sha1(body.encode("utf-8", errors="replace")).hexdigest()
     key = (current_session(), str(target), start, end)
-    if _SENT.get(key) == digest:
-        return True
-    if len(_SENT) >= _SENT_MAX:
+    previous = _SENT.get(key)
+    if previous is not None and previous[0] == digest:
+        return "same", ""
+    if len(_SENT) >= _SENT_MAX and key not in _SENT:
         _SENT.pop(next(iter(_SENT)))
-    _SENT[key] = digest
-    return False
+    _SENT[key] = (digest, body)
+    if previous is None:
+        return "new", ""
+    old_rows, new_rows = _rows_of(previous[1]), _rows_of(body)
+    if not new_rows or not old_rows:
+        return "new", ""
+    changed = [n for n, text in new_rows.items() if old_rows.get(n) != text]
+    removed = [n for n in old_rows if n not in new_rows]
+    if len(changed) + len(removed) > max(3, len(new_rows) // 2):
+        return "new", ""
+    parts = [f"{n} {new_rows[n]}" for n in changed]
+    if removed:
+        parts.append(f"# gone: {removed[0]}" + (f"-{removed[-1]}" if len(removed) > 1 else ""))
+    return "delta", "\n".join(parts)
 
 
 _STATE: dict[tuple[str, str], str] = {}
@@ -250,6 +272,17 @@ def _numbered(lines: list[str], first: int, last: int) -> str:
     return "\n".join(f"{n} {lines[n - 1]}" for n in range(first, last + 1))
 
 
+def _snippet(text: str, line) -> str:
+    try:
+        number = int(line)
+        rows = text.split("\n")
+        start = max(1, number - 1)
+        shown = [f"{n} {rows[n - 1].strip()[:100]}" for n in range(start, min(len(rows), number + 1) + 1)]
+        return "\n" + "\n".join(shown) + "\n"
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
 def _commit(target: Path, proposed: str, existed: bool, nocheck: bool = False) -> None:
     if not nocheck:
         problem = structure.validate_syntax(target, proposed)
@@ -260,19 +293,20 @@ def _commit(target: Path, proposed: str, existed: bool, nocheck: bool = False) -
             except CliError:
                 pass
         if problem is not None:
+            snippet = _snippet(proposed, problem.get("line"))
             if problem.get("message") == "Syntax error":
                 raise CliError(
                     f"syntax error line {problem.get('line')} near '{problem.get('found')}' "
-                    f"({problem.get('expected')}); nothing written, pass -nocheck to write anyway"
+                    f"({problem.get('expected')}); nothing written, pass -nocheck to write anyway{snippet}"
                 )
             raise CliError(
                 f"unbalanced brackets line {problem.get('line')}: "
                 f"expected {problem.get('expected')} found {problem.get('found')}; "
-                f"nothing written, pass -nocheck to write anyway"
+                f"nothing written, pass -nocheck to write anyway{snippet}"
             )
         syntax = check_python_syntax(target, proposed)
         if syntax is not None:
-            raise CliError(f"python syntax line {syntax['line']}: {syntax['detail']}")
+            raise CliError(f"python syntax line {syntax['line']}: {syntax['detail']}{_snippet(proposed, syntax['line'])}")
     if existed:
         history.snapshot(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -429,7 +463,13 @@ def cmd_read(args: list[str]) -> str:
     if "fn" in flags and len(positional) > 1:
         raise CliError("-fn works on a single file")
     outputs: list[str] = []
+    base_flags = flags
     for spec in positional:
+        flags = dict(base_flags)
+        if "::" in spec:
+            spec, symbol_name = spec.rsplit("::", 1)
+            if symbol_name:
+                flags["fn"] = symbol_name
         raw, start, end = spec, None, None
         if ":" in spec[2:]:
             head, _, tail = spec.rpartition(":")
@@ -506,14 +546,30 @@ def cmd_read(args: list[str]) -> str:
             body = "\n".join(row for _, row in pairs)
         else:
             body = "\n".join(f"{n} {row}" for n, row in pairs)
-        sent_before = _already_sent(target, start, end, body)
-        if sent_before and not flags.get("force"):
-            outputs.append(f"{header} unchanged; -force to resend")
-            continue
+        state, delta = _sent_state(target, start, end, body)
+        if not flags.get("force"):
+            if state == "same":
+                outputs.append(f"{header} unchanged; -force to resend")
+                continue
+            if state == "delta":
+                outputs.append(f"{header} changed since last read, only those lines (-force for all):\n{delta}")
+                continue
         has_more = end < total and any(line.strip() for line in shown_lines[end:])
         more = f"\n# more: read {raw}:{end + 1}-" if (has_more and "around" not in flags and "fn" not in flags) or cut else ""
         outputs.append(f"{header}\n{body}{more}")
     return "\n".join(outputs)
+
+
+FIND_CHARS = 6000
+
+
+def _cap_lines(lines: list[str], limit: int, hint: str) -> str:
+    total = 0
+    for index, line in enumerate(lines):
+        total += len(line) + 1
+        if total > limit and index > 0:
+            return "\n".join(lines[:index]) + f"\n# +{len(lines) - index} more line(s) hidden; {hint}"
+    return "\n".join(lines)
 
 
 def cmd_find(args: list[str]) -> str:
@@ -573,9 +629,23 @@ def cmd_find(args: list[str]) -> str:
         results = [r for r in results if (r["file"], r["line"]) in defs]
         if not results:
             return "0 definitions"
+    folded = 0
+    if ctx == 0 and not flags.get("defs"):
+        seen: dict[str, int] = {}
+        kept = []
+        for hit in results:
+            key = hit["text"].strip()
+            seen[key] = seen.get(key, 0) + 1
+            if len(key) >= 3 and seen[key] > 3 and (hit["file"], hit["line"]) not in defs:
+                folded += 1
+                continue
+            kept.append(hit)
+        results = kept
     grouped: dict[str, list[dict]] = {}
     for hit in results:
         grouped.setdefault(hit["file"].replace(os.sep, "/"), []).append(hit)
+    if defs:
+        grouped = dict(sorted(grouped.items(), key=lambda item: not any((hit["file"], hit["line"]) in defs for hit in item[1])))
     capped = len(found["results"]) >= limit + skip or bool(found.get("timed_out"))
     for name, hits in grouped.items():
         if ctx > 0:
@@ -592,10 +662,12 @@ def cmd_find(args: list[str]) -> str:
             for hit in hits:
                 mark = " [def]" if (hit["file"], hit["line"]) in defs else ""
                 lines_out.append(f"  {hit['line']}{mark}: {hit['text'].strip()[:FIND_TEXT]}")
-    if len(results) == 1 and not capped:          # one hit speaks for itself
+    if len(results) == 1 and not capped and not folded:
         return "\n".join(lines_out)
     tail = f"\n# {len(grouped)} file(s), {len(results)} hit(s)" + (" (capped, narrow or raise -max; `find Q -files` lists files only)" if capped else "")
-    return "\n".join(lines_out) + tail
+    if folded:
+        tail += f"\n# {folded} more hit(s) with identical text folded"
+    return _cap_lines(lines_out, FIND_CHARS, "narrow with -in/-glob/-type, or `find Q -files`") + tail
 
 
 def _find_files(root: Path, pattern: str, flags: dict, globs: list[str], target: Path | None, limit: int, skip: int) -> str:

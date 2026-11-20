@@ -21,7 +21,7 @@ from .graph_cmds import cmd_graph
 from .shell_cmds import cmd_proc, cmd_sh
 from .common import CliError, check_payload_count, fail, internal_error, peek_payload, set_workspace, split_line
 
-HELP = """cody <cmd>   (-ws NAME|PATH first, once; paths relative to workspace or absolute; flags are single-dash: -flag; --flag also works)
+HELP_FULL = """cody <cmd>   (-ws NAME|PATH first, once; paths relative to workspace or absolute; flags are single-dash: -flag; --flag also works)
 find  Q [-files|-list] [-in DIR -glob '*.py' -type py,ts -regex -i -multiline -defs -max N -skip N -ctx N -sort mtime|hits|name]
       grouped by file; -files = paths+hit counts, -list = paths only (sorted by -sort, default hits/name); -multiline lets a regex span lines; -type = file kinds
 find  Q -first [-workers N=5 -timeout S=20]   N parallel rg workers on split folders; first hit wins, the rest are cancelled; `find -next` drops that file and continues (-next -unit drops its folder); scanned folders are not rescanned
@@ -81,6 +81,41 @@ the command and use `-new -` (all remaining text) or `-old <<A -new <<B` (each e
 its tag). Mismatched payloads = ERR, nothing written. Or -new-file F / -old-file F / -content-file F.
 Workflow: find -files -> read PATH (outline) -> read -fn NAME -> edit -> check."""
 
+_HELP_WORDS = ("find", "glob", "read", "sym", "tree", "edit", "new", "medit", "err", "sh", "proc", "check", "batch", "ws", "graph", "b", "stats")
+_HELP_ALIAS = {"append": "new", "rm": "new", "undo": "new", "flags": "text", "raw": "text", "workflow": "text"}
+
+
+def _build_help() -> tuple[dict[str, str], str]:
+    sections: dict[str, list[str]] = {}
+    current = "text"
+    for line in HELP_FULL.split("\n")[1:]:
+        word = line.split(None, 1)[0].lower() if line.strip() else ""
+        if line and not line[0].isspace() and word in _HELP_WORDS:
+            current = word
+        elif line and not line[0].isspace():
+            current = "text"
+        sections.setdefault(current, []).append(line)
+    joined = {name: "\n".join(rows) for name, rows in sections.items()}
+    short = [HELP_FULL.split("\n")[0]]
+    for name in _HELP_WORDS:
+        first = joined.get(name, "").split("\n")[0]
+        short.append(first if len(first) <= 110 else first[:107] + "...")
+    short.append("Chain several reads/finds/edits in ONE `batch` call. read PATH::NAME reads one symbol.")
+    short.append("`help CMD` = details for one command (e.g. `help edit`), `help all` = everything.")
+    return joined, "\n".join(short)
+
+
+_HELP_SECTIONS, HELP = _build_help()
+
+
+def _help_for(topic: str) -> str:
+    topic = topic.lower().lstrip("-")
+    if topic == "all":
+        return HELP_FULL
+    topic = _HELP_ALIAS.get(topic, topic)
+    return _HELP_SECTIONS.get(topic) or f"no help for '{topic}'. try: {' '.join(_HELP_WORDS)} | help all"
+
+
 COMMANDS = {
     "read": cmd_read, "find": cmd_find, "glob": cmd_glob, "tree": cmd_tree, "sym": cmd_sym,
     "edit": cmd_edit, "medit": cmd_medit, "new": cmd_new, "append": cmd_append, "rm": cmd_rm,
@@ -127,7 +162,9 @@ def dispatch(argv: list[str], raw: str | None = None) -> str:
         del args[index:index + 2]
         if not args:
             return fail("-ws NAME needs a command after it, e.g. `-ws NAME tree`")
-    if not args or args[0] in ("help", "-h", "--help"):
+    if args and args[0] in ("help", "-h", "--help"):
+        return _help_for(args[1]) if len(args) > 1 else HELP
+    if not args:
         return HELP
     name, rest = args[0], args[1:]
     handler = COMMANDS.get(name)

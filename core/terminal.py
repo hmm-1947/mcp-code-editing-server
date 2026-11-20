@@ -35,6 +35,41 @@ def refusal_reason(command: str) -> str | None:
     return None
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def tidy(text: str) -> str:
+    """Drop ANSI codes and progress redraws, fold repeated lines, squeeze blank runs."""
+    if not text:
+        return text
+    text = _ANSI.sub("", text).replace("\r\n", "\n")
+    lines = []
+    for raw in text.split("\n"):
+        if "\r" in raw:
+            raw = next((part for part in reversed(raw.split("\r")) if part.strip()), "")
+        lines.append(raw.rstrip())
+    folded: list[str] = []
+    repeat = 0
+    blank = 0
+    for line in lines:
+        if not line.strip():
+            blank += 1
+            if blank > 1:
+                continue
+        else:
+            blank = 0
+        if folded and line == folded[-1] and line.strip():
+            repeat += 1
+            continue
+        if repeat:
+            folded.append(f"  (previous line repeated {repeat} more)")
+            repeat = 0
+        folded.append(line)
+    if repeat:
+        folded.append(f"  (previous line repeated {repeat} more)")
+    return "\n".join(folded).strip("\n")
+
+
 def clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     """Keep the head and (larger) tail - failures surface at the end."""
     if len(text) <= limit:

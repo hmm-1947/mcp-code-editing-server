@@ -126,8 +126,8 @@ def cmd_sh(raw: str) -> str:
     ok = result["code"] == 0 and not result["timeout"]
     head = "exit 0" if ok else f"exit {result['code']}" + (" TIMEOUT" if result["timeout"] else "") + f" {ms}ms"
     parts = [head]
-    out, out_clipped = terminal.clip(result["out"].strip(), limit)
-    err, err_clipped = terminal.clip(result["err"].strip(), limit if not ok else limit // 2)
+    out, out_clipped = terminal.clip(terminal.tidy(result["out"]).strip(), limit)
+    err, err_clipped = terminal.clip(terminal.tidy(result["err"]).strip(), limit if not ok else limit // 2)
     if out:
         parts.append(out)
     if err:

@@ -71,7 +71,7 @@ mcp = FastMCP("Cody", instructions=INSTRUCTIONS)
 TOOL_DESCRIPTION = (
     "Run one Cody CLI command: find glob read sym tree edit medit new append rm undo err sh proc check batch ws graph b stats. "
     "Put `-ws NAME|PATH` first. Multi-line text goes on the lines after the command (`-new -`, or `<<TAG`). "
-    "Use the local-code-editing skill to learn usage."
+    "Chain several reads/finds/edits in one `batch` call. `help CMD` for details."
 )
 
 RAW_HEADS = ("sh", "batch", "proc", "check")
