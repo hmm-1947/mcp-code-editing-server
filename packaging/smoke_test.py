@@ -32,7 +32,7 @@ async def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="cody_ws_"))
     (work / "sample.py").write_text("def hello():\n    return 1\n\nclass A:\n    pass\n", encoding="utf-8")
 
-    env = {**os.environ, "CODY_DATA_DIR": str(data)}
+    env = {**os.environ, "CODY_DATA_DIR": str(data), "CODY_PUBLIC_URL": f"http://127.0.0.1:{PORT}", "CODY_AUTH_TOKEN": "smoke-token"}
     server = subprocess.Popen(
         [str(APP / ("cody-server.exe" if sys.platform == "win32" else "cody-server")), "--port", str(PORT)],
         env=env, stdout=sys.stdout, stderr=sys.stderr,
@@ -56,7 +56,12 @@ async def main() -> int:
             except OSError:
                 time.sleep(1)
 
-        async with Client(f"http://127.0.0.1:{PORT}/mcp") as client:
+        import httpx
+        denied = httpx.post(f"http://127.0.0.1:{PORT}/mcp", json={}, timeout=10)
+        check("unauthenticated request rejected", denied.status_code == 401, str(denied.status_code))
+
+        async with Client(f"http://127.0.0.1:{PORT}/mcp", auth="smoke-token") as client:
+
             ws = str(work).replace("\\", "/")
             out = await call(client, f"--ws {ws} sym sample.py")
             check("tree-sitter symbols", "hello" in out and "A" in out, out)

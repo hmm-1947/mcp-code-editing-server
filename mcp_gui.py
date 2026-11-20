@@ -11,6 +11,7 @@ Requires: pip install pystray pillow requests
 """
 
 import os
+import json
 import re
 import signal
 import subprocess
@@ -117,6 +118,29 @@ LOG_CODE_BG = "#1b1e24"
 LOG_GUTTER = "#3e4451"
 
 _RUN_RE = re.compile(r"^(?P<ws>--?ws\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+)?(?P<verb>\S+)(?P<rest>.*)$")
+_VERB_LABELS = {
+    "read": "READ",
+    "edit": "EDIT",
+    "medit": "EDIT",
+    "new": "NEW",
+    "append": "EDIT",
+    "rm": "DEL",
+    "undo": "UNDO",
+    "find": "FIND",
+    "glob": "FIND",
+    "sym": "SYM",
+    "tree": "TREE",
+    "sh": "CMD",
+    "proc": "PROC",
+    "check": "CHECK",
+    "batch": "BATCH",
+    "b": "WEB",
+    "graph": "GRAPH",
+    "ws": "WS",
+    "err": "ERR",
+    "stats": "STATS",
+    "help": "HELP",
+}
 _ACCESS_RE = re.compile(
     r'^INFO:\s+(?P<ip>\S+)\s+-\s+"(?P<method>[A-Z]+)\s+(?P<path>\S+)\s+HTTP/[\d.]+"\s+(?P<status>\d{3})(?P<tail>.*)$'
 )
@@ -237,7 +261,7 @@ class ProcessManager:
         self.server_proc = subprocess.Popen(
             self._server_command(),
             cwd=str(PROJECT_DIR),
-            env={**os.environ, "CODY_DATA_DIR": str(app_paths.data_dir())} if app_paths.FROZEN else None,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **({"CODY_DATA_DIR": str(app_paths.data_dir())} if app_paths.FROZEN else {})},
             stdout=self.server_log_fh,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -384,6 +408,7 @@ class App:
         self.current_stream = tk.StringVar(value="server")
         self.status_text = tk.StringVar(value="Stopped")
         self.ngrok_url_text = tk.StringVar(value="ngrok URL: —")
+        self.password_text = tk.StringVar(value="—")
         self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
 
         self.pm = ProcessManager(log_callback=self._on_log_line)
@@ -545,7 +570,19 @@ class App:
         self.log_text.tag_configure(
             "code", foreground=LOG_CODE, background=LOG_CODE_BG
         )
+        self.log_text.tag_configure("auth_badge", foreground=LOG_BG_DEEP, background=LOG_AMBER, font=mono_bold)
+        self.log_text.tag_configure("auth_text", foreground=LOG_AMBER)
+        self._block_count = 0
+        self._open_block = None
+        self.log_text.tag_bind("toggle", "<Button-1>", self._toggle_block)
+        self.log_text.tag_bind("toggle", "<Enter>", lambda e: self.log_text.configure(cursor="hand2"))
+        self.log_text.tag_bind("toggle", "<Leave>", lambda e: self.log_text.configure(cursor=""))
+        self.log_text.tag_configure("box", foreground=LOG_GUTTER)
+
+        self.log_text.tag_configure("banner", foreground=LOG_GREEN, font=mono_bold)
         self.log_text.tag_raise("sel")
+
+
 
         # footer: ngrok url + autostart checkbox
         footer = tk.Frame(self.root, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -562,6 +599,11 @@ class App:
             ngrok_label_frame, textvariable=self.ngrok_url_text, bg=BG_PANEL, fg=ACCENT, font=(MONO_FONT, 11, "bold")
         )
         self.url_label.pack(anchor="w")
+        tk.Label(ngrok_label_frame, text="Access password", bg=BG_PANEL, fg=FG_DIM, font=(UI_FONT, 8)).pack(anchor="w", pady=(8, 0))
+        self.password_label = tk.Label(
+            ngrok_label_frame, textvariable=self.password_text, bg=BG_PANEL, fg=ACCENT, font=(MONO_FONT, 11, "bold")
+        )
+        self.password_label.pack(anchor="w")
 
         bottom_row = tk.Frame(footer, bg=BG_PANEL)
         bottom_row.pack(fill="x", padx=12, pady=(2, 10))
@@ -580,6 +622,21 @@ class App:
             padx=10,
         )
         self.copy_btn.pack(side="left")
+
+        self.copy_pw_btn = tk.Button(
+            bottom_row,
+            text="Copy password",
+            command=self.copy_password,
+            bg=BG_PANEL,
+            fg=ACCENT,
+            activebackground="#33353a",
+            activeforeground=ACCENT,
+            borderwidth=1,
+            relief="solid",
+            font=(UI_FONT, 9),
+            padx=10,
+        )
+        self.copy_pw_btn.pack(side="left", padx=(8, 0))
 
         autostart_chk = ttk.Checkbutton(
             bottom_row,
@@ -688,6 +745,22 @@ class App:
             self.root.clipboard_clear()
             self.root.clipboard_append(url)
 
+    def _read_password(self):
+        env = os.environ.get("CODY_AUTH_PASSWORD")
+        if env:
+            return env
+        try:
+            data = json.loads((app_paths.data_dir() / "auth_token.json").read_text(encoding="utf-8"))
+            return data.get("password") or ""
+        except (OSError, ValueError):
+            return ""
+
+    def copy_password(self):
+        password = self.password_text.get()
+        if password and password != "—":
+            self.root.clipboard_clear()
+            self.root.clipboard_append(password)
+
     def quit_app(self):
         self._append_system_line("Shutting down...")
         threading.Thread(target=self._quit_worker, daemon=True).start()
@@ -731,17 +804,23 @@ class App:
         self.log_buffers["ngrok"].clear()
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
+        self._reset_blocks()
+
         self.log_text.configure(state="disabled")
 
     def _segments(self, line):
         if line.startswith("  | "):
             return [("  \u258f ", "gutter"), (line[4:], "code")]
+        if line.startswith("[auth]"):
+            return [(" AUTH ", "auth_badge"), ("  ", None), (line[7:], "auth_text")]
         if line.startswith("[payload]"):
+
             return [("  \u25c6 payload", "payload_head"), (line[9:], "payload_meta")]
         if line.startswith("[run] "):
             body = line[6:]
             match = _RUN_RE.match(body)
-            segs = [(" RUN ", "run_badge"), ("  ", None)]
+            label = _VERB_LABELS.get(match.group("verb").lower(), "RUN") if match else "RUN"
+            segs = [(f" {label.center(5)} ", "run_badge"), ("  ", None)]
             if match:
                 segs.append((match.group("ws") or "", "ws"))
                 segs.append((match.group("verb"), "verb"))
@@ -761,8 +840,28 @@ class App:
                 (match.group("status"), status_tag),
                 (match.group("tail"), "dim"),
             ]
+        stripped = line.rstrip()
+        if len(stripped) > 4 and stripped[0] in "+\u256d\u250c\u2570\u2514" and stripped[-1] in "+\u256e\u2510\u256f\u2518":
+            return [(stripped, "box")]
+        if len(stripped) > 1 and stripped[0] in "|\u2502\u2503" and stripped[-1] in "|\u2502\u2503":
+            inner = stripped[1:-1]
+
+            if not inner.strip():
+                return [(stripped, "box")]
+            if any(ch in inner for ch in "\u2580\u2584\u2588"):
+                tag = "banner"
+            elif "FastMCP" in inner or "Cody MCP" in inner:
+                tag = "verb"
+            elif "Update available" in inner or "pip install" in inner:
+                tag = "warn"
+            elif "http" in inner:
+                tag = "method"
+            else:
+                tag = "args"
+            return [(stripped[0], "box"), (inner, tag), (stripped[-1], "box")]
         if line.startswith("---"):
             return [(line, "dim")]
+
         if line.startswith("*"):
             return [(line, "accent")]
         upper = line.lstrip().upper()
@@ -777,13 +876,56 @@ class App:
             return [(line, "dim")]
         return [(line, None)]
 
+    def _reset_blocks(self):
+        for n in range(1, self._block_count + 1):
+            for prefix in ("blk", "hdr", "arr"):
+                self.log_text.tag_delete(f"{prefix}{n}")
+        self._block_count = 0
+        self._open_block = None
+
+    def _toggle_block(self, event):
+        widget = self.log_text
+        n = next((int(t[3:]) for t in widget.tag_names("current") if t.startswith("hdr")), None)
+        if n is None:
+            return "break"
+        tag = f"blk{n}"
+        hidden = str(widget.tag_cget(tag, "elide")).lower() in ("1", "true")
+        widget.tag_configure(tag, elide=not hidden)
+        ranges = widget.tag_ranges(f"arr{n}")
+        if ranges:
+            start, end = ranges[0], ranges[1]
+            tags = tuple(widget.tag_names(start))
+            widget.configure(state="normal")
+            widget.delete(start, end)
+            widget.insert(start, "  \u25bc " if hidden else "  \u25b6 ", tags)
+            widget.configure(state="disabled")
+        return "break"
+
     def _insert_line(self, line):
-        if line.startswith("[run] ") and self.log_text.index("end-1c") != "1.0":
-            self.log_text.insert("end", "\n")
+        widget = self.log_text
+        if _ACCESS_RE.match(line) and widget.index("end-1c") != "1.0":
+            widget.insert("end", "\n")
+        if line.startswith("[payload]"):
+            self._block_count += 1
+            n = self._block_count
+            self._open_block = n
+            widget.tag_configure(f"blk{n}", elide=True)
+            head = ("payload_head", "toggle", f"hdr{n}")
+            widget.insert("end", "  \u25b6 ", head + (f"arr{n}",))
+            widget.insert("end", "payload", head)
+            widget.insert("end", line[9:] + "  (click to show)", ("payload_meta", "toggle", f"hdr{n}"))
+            widget.insert("end", "\n")
+            return
+        block_tag = None
+        if line.startswith("  | ") and self._open_block:
+            block_tag = f"blk{self._open_block}"
+        else:
+            self._open_block = None
         for text, tag in self._segments(line):
             if text:
-                self.log_text.insert("end", text, (tag,) if tag else ())
-        self.log_text.insert("end", "\n")
+                tags = ((tag,) if tag else ()) + ((block_tag,) if block_tag else ())
+                widget.insert("end", text, tags)
+        widget.insert("end", "\n", (block_tag,) if block_tag else ())
 
     def _append_log_line(self, line):
         self.log_text.configure(state="normal")
@@ -795,7 +937,9 @@ class App:
         stream = self.current_stream.get()
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
+        self._reset_blocks()
         for line in self.log_buffers[stream]:
+
             self._insert_line(line)
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
@@ -816,6 +960,8 @@ class App:
 
         # once we have the URL, poll rarely (just to notice a stop/crash);
         # otherwise poll frequently while waiting for the tunnel to come up
+        self.password_text.set((self._read_password() or "—") if running else "—")
+
         next_delay = 15000 if already_have_url else 2000
         self.root.after(next_delay, self._poll_status)
 

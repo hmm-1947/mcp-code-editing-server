@@ -1,9 +1,18 @@
+import bisect
+import os
+import re
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 
 from tree_sitter import Node
 
 from .parser import parse_file
 
+
+_table_cache: OrderedDict = OrderedDict()
+_table_lock = threading.Lock()
+_TABLE_MAX = 512
 
 BODY_TYPES = frozenset({"block", "statement_block", "class_body", "function_body"})
 FUNCTION_TYPES = frozenset({
@@ -145,6 +154,33 @@ def _find_symbols(path: str, query: str, include_bodies: bool) -> list[dict]:
     return matches
 
 
+def _symbol_table(path: str) -> list[tuple[str, str, int, int, str]]:
+    stat = os.stat(path)
+    key = (path, stat.st_mtime_ns, stat.st_size)
+    with _table_lock:
+        hit = _table_cache.get(key)
+        if hit is not None:
+            _table_cache.move_to_end(key)
+            return hit
+    tree, source = parse_file(path)
+    offsets = [match.start() for match in re.finditer(b"\n", source)]
+    table = []
+    for node, name_node, kind in _iter_definitions(tree.root_node, include_function_values=True):
+        name = _name(source, name_node)
+        end_line = bisect.bisect_left(offsets, _body_end_byte(node)) + 1
+        table.append((name, kind, name_node.start_point[0] + 1, end_line, name.casefold()))
+    with _table_lock:
+        _table_cache[key] = table
+        while len(_table_cache) > _TABLE_MAX:
+            _table_cache.popitem(last=False)
+    return table
+
+
 def find_symbols_in_file(path: str, query: str) -> list[dict]:
     """Return matching functions/classes without their source bodies."""
-    return _find_symbols(path, query, include_bodies=False)
+    folded = query.casefold()
+    return [
+        {"name": name, "type": kind, "line": line, "end_line": end_line}
+        for name, kind, line, end_line, lowered in _symbol_table(path)
+        if folded in lowered
+    ]

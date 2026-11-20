@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import re
 import sys
+import threading
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
@@ -20,6 +21,12 @@ if __name__ == "__main__":
         _cli_output = _cli_dispatch(sys.argv[2:])
         print(_cli_output)
         sys.exit(1 if _cli_output.startswith("ERR ") else 0)
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 
 from fastmcp import Context, FastMCP
 from fastmcp.utilities.types import Image
@@ -30,6 +37,7 @@ from cody_cli.common import (
     reset_session, reset_workspace, set_payloads, set_session, set_workspace, split_line,
 )
 from cody_cli.main import HELP, dispatch, parse_line
+from owner_auth import build_auth
 
 if app_paths.FROZEN:
     os.environ["PATH"] = str(app_paths.resource_dir() / "bin") + os.pathsep + os.environ.get("PATH", "")
@@ -127,6 +135,28 @@ def run(command: str, ctx: Context | None = None) -> str | list:
         reset_workspace(ws_token)
 
 
+def _print_banner() -> None:
+    width = 77
+    art = ("▄▀▀ █▀█ █▀▄ █▄█  █▀▄▀█ ▄▀▀ █▀█", "▀▄▄ █▄█ █▄▀  █   █ ▀ █ ▀▄▄ █▀▀")
+    rows = ["", "", art[0], art[1], "", "", "Cody MCP", ""]
+    lines = ["┌" + "─" * width + "┐"]
+    lines += ["│" + row.center(width) + "│" for row in rows]
+    lines.append("└" + "─" * width + "┘")
+    print("\n".join(lines), file=sys.stderr, flush=True)
+
+def _warm_up() -> None:
+    def work() -> None:
+        try:
+            import subprocess
+            subprocess.run(["rg", "--version"], capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            from code_engine.languages import get_parser
+            for suffix in (".py", ".ts", ".dart", ".java"):
+                get_parser("x" + suffix).parse(b"x")
+        except Exception:
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cody MCP (single run tool)")
     parser.add_argument("--transport", default="streamable-http",
@@ -135,10 +165,19 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8002)
     parser.add_argument("--path", default=os.environ.get("CODY_MCP_PATH", "/mcp"))
     arguments = parser.parse_args()
+    _warm_up()
     if arguments.transport == "stdio":
         mcp.run(transport="stdio")
     else:
-        mcp.run(transport=arguments.transport, host=arguments.host, port=arguments.port, path=arguments.path)
+        provider, creds = build_auth(arguments.port)
+        _print_banner()
+        if provider is not None:
+            mcp.auth = provider
+            print(f"[auth] OAuth enabled | server url: {creds['url']}/mcp", file=sys.stderr, flush=True)
+        else:
+            print("[auth] disabled (CODY_AUTH=off): anyone with the URL can run commands", file=sys.stderr, flush=True)
+
+        mcp.run(transport=arguments.transport, host=arguments.host, port=arguments.port, path=arguments.path, show_banner=False)
 
 
 if __name__ == "__main__":

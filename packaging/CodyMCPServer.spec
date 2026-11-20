@@ -64,7 +64,7 @@ for distribution in ("fastmcp", "mcp"):
 
 for package in ("cody_cli", "core", "code_engine"):
     srv_hidden += collect_submodules(package)
-srv_hidden += ["server", "config", "app_paths"]
+srv_hidden += ["server", "config", "app_paths", "owner_auth"]
 
 VENDOR = os.path.join(ROOT, "third_party", "graphify")
 GRAPHIFY_PKG = os.path.join(VENDOR, "graphify")

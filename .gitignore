@@ -2,6 +2,7 @@ venv/
 __pycache__/
 .cody_history/
 auth_token.json
+auth_state.json
 packaging/bin/
 packaging/build/
 packaging/build_new/

@@ -18,14 +18,6 @@ from typing import Iterator
 def _kill(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
     try:
         process.kill()
     except OSError:
@@ -34,7 +26,7 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 DEPENDENCY_DIRS = frozenset({
-    ".cody_history", ".dart_tool", ".git", "graphify-out", ".idea", ".mypy_cache", ".next", ".pub-cache",
+    ".cody_history", "tray_logs", "dist_finalexe", "_internal", ".dart_tool", ".git", "graphify-out", ".idea", ".mypy_cache", ".next", ".pub-cache",
     ".pytest_cache", ".ruff_cache", ".venv", ".vscode", "__pycache__",
     "build", "coverage", "dist", "env", "node_modules", "site-packages",
     "target", "venv",
