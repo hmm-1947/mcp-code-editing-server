@@ -25,3 +25,5 @@ _*.json
 agent_models_cache.json
 agent_settings.json
 *.log
+dist/
+test.txt
