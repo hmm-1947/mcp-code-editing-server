@@ -21,12 +21,14 @@ from .common import CliError, Raw, current_session, current_workspace, path_of, 
 
 MAX_READ_LINES = 400
 EDIT_MAX_BYTES = 10 * 1024 * 1024
-READ_MAX_CHARS = 30000
-LINE_CAP = 1000
+READ_MAX_CHARS = 12000
+LINE_CAP = 300
 READ_CAP = 200
 OUTLINE_OVER = 120
 FIND_TEXT = 110
 FILES_SCAN = 2000
+FILES_SHOW = 100
+
 SH_CAP = 4000
 SHOW_CAP = 30
 DEFAULT_SHOW = 2
@@ -587,7 +589,7 @@ def cmd_find(args: list[str]) -> str:
     target = scope if scope is not None and scope.is_file() else None
     root = root_of(flags.get("in"))
     files_only = bool(flags.get("files") or flags.get("list"))
-    limit = to_int(flags.get("max", FILES_SCAN if files_only else 30), "max")
+    limit = to_int(flags.get("max", FILES_SHOW if files_only else 30), "max")
     skip = to_int(flags.get("skip", 0), "skip")
     ctx = 0 if files_only else to_int(flags.get("ctx", 0), "ctx")
     regex = bool(flags.get("regex"))
@@ -663,7 +665,7 @@ def cmd_find(args: list[str]) -> str:
                 mark = " [def]" if (hit["file"], hit["line"]) in defs else ""
                 lines_out.append(f"  {hit['line']}{mark}: {hit['text'].strip()[:FIND_TEXT]}")
     if len(results) == 1 and not capped and not folded:
-        return "\n".join(lines_out)
+        return _cap_lines(lines_out, FIND_CHARS, "narrow with -in/-glob/-type")
     tail = f"\n# {len(grouped)} file(s), {len(results)} hit(s)" + (" (capped, narrow or raise -max; `find Q -files` lists files only)" if capped else "")
     if folded:
         tail += f"\n# {folded} more hit(s) with identical text folded"
@@ -697,7 +699,8 @@ def _find_files(root: Path, pattern: str, flags: dict, globs: list[str], target:
         raise CliError("-sort is mtime, hits or name")
     page = rows[skip:skip + limit]
     names = [name.replace(os.sep, "/") for name, _ in page]
-    body = "\n".join(f"{name} ({count})" for name, (_, count) in zip(names, page)) if counts else "\n".join(names)
+    rows_out = [f"{name} ({count})" for name, (_, count) in zip(names, page)] if counts else names
+    body = _cap_lines(rows_out, FIND_CHARS, "narrow with -in/-glob/-type")
     capped = bool(found.get("truncated") or found.get("timed_out") or len(rows) > skip + limit)
     tail = f"# {len(page)} file(s)" + (f", {sum(count for _, count in page)} hit(s)" if counts else "")
     tail += f", by {order}" if order == "mtime" else ""
@@ -777,7 +780,7 @@ def cmd_tree(args: list[str]) -> str:
     positional, flags = split_flags(args, {"depth", "max"}, {"deps"})
     root = root_of(positional[0] if positional else None)
     depth = to_int(flags.get("depth", 2), "depth")
-    cap = to_int(flags.get("max", 150), "max")
+    cap = to_int(flags.get("max", 100), "max")
     out = [root.name + "/"]
     count = 0
 

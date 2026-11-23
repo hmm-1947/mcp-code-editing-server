@@ -26,7 +26,10 @@ import re
 from .common import CliError, check_payload_count, internal_error, set_payloads, split_line, take_script
 from .err_cmds import record as record_failure
 
-MAX_COMMANDS = 100
+
+BATCH_CAP = 12000
+BATCH_MIN_SHARE = 600
+
 NOT_BATCHABLE = {"batch"}                   # nested batch
 RAW_IN_BATCH = {"sh", "check", "proc"}      # take the raw line, not shlex tokens (b takes tokens, so it batches normally)
 STOP_ON_ERROR_DEFAULT = False
@@ -89,6 +92,47 @@ def _parse_script(script: str) -> list[tuple[str, str | None]]:
     return commands
 
 
+def _budget(sections: list[str]) -> str:
+    if sum(len(s) + 1 for s in sections) <= BATCH_CAP:
+        return "\n".join(sections)
+    limits: dict[int, int] = {}
+    remaining, left = BATCH_CAP, len(sections)
+    for index in sorted(range(len(sections)), key=lambda i: len(sections[i])):
+        limits[index] = max(remaining // left, BATCH_MIN_SHARE)
+        remaining -= min(len(sections[index]), limits[index])
+        left -= 1
+    out: list[str] = []
+    used = 0
+    skipped = 0
+    failed: list[str] = []
+    for index, section in enumerate(sections):
+        room = BATCH_CAP - used
+        if room < BATCH_MIN_SHARE:
+            skipped += 1
+            if _failed(section) and len(failed) < 10:
+                failed.append(section.split("\n", 1)[0][:100])
+            continue
+        allowed = min(limits[index], room)
+        if len(section) > allowed:
+            rows = section.split("\n")
+            kept: list[str] = []
+            size = 0
+            for row in rows:
+                size += len(row) + 1
+                if size > allowed and kept:
+                    break
+                kept.append(row)
+            section = "\n".join(kept) + f"\n# +{len(rows) - len(kept)} line(s) hidden; run this command alone for the rest"
+        out.append(section)
+        used += len(section) + 1
+    if skipped:
+        note = f"# {skipped} more command(s) ran, output not shown"
+        if failed:
+            note += "; failed: " + " | ".join(failed)
+        out.append(note)
+    return "\n".join(out)
+
+
 def cmd_batch(raw: str) -> str:
     from .main import COMMANDS, fail          # late import: main imports this module
 
@@ -97,8 +141,6 @@ def cmd_batch(raw: str) -> str:
     commands = _parse_script(script)
     if not commands:
         raise CliError("batch needs one command per line after the command line")
-    if len(commands) > MAX_COMMANDS:
-        raise CliError(f"batch takes at most {MAX_COMMANDS} commands (got {len(commands)})")
 
     group: tuple[int, str] | None = None
     sections: list[str] = []
@@ -157,7 +199,8 @@ def cmd_batch(raw: str) -> str:
             sections.append(output if name == "read" and not output.startswith("ERR") else f"== {line}\n{output}")
         if stop and output.startswith("ERR"):
             break
-    return "\n".join("S " + s[6:] if s.startswith("== sh ") else s for s in sections)
+    sections = ["S " + s[6:] if s.startswith("== sh ") else s for s in sections]
+    return _budget(sections)
 
 
 _EDIT_FORMS = (

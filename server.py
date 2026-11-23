@@ -105,9 +105,55 @@ def _log_run(line: str, payload: str) -> None:
     sys.stderr.flush()
 
 
+_CMD_NAMES = "find|glob|read|sym|tree|edit|medit|new|append|rm|undo|err|sh|proc|check|ws|graph|b|stats"
+_WS_TOKEN = r"(?:\"[^\"]*\"|'[^']*'|(?:(?!\\n)\S)+)"
+_CMD_START = re.compile(r"\s*(?:--?ws\s+" + _WS_TOKEN + r"\s+)?(?:" + _CMD_NAMES + r")(?:\s|$)")
+_LIT_NL = re.compile(r"(?<!\\)\\n")
+_LIT_WS = re.compile(r"^(--?ws\s+" + _WS_TOKEN + r")\\n(?=\s*\w)")
+_LIT_BATCH = re.compile(r"^(?:--?ws\s+" + _WS_TOKEN + r"\s+)?batch(?:\s|$)")
+_RAW_TAIL = re.compile(r"(?:^|\s)--?(?:new|old|content|expect|script)\s+-\s*$")
+_HEREDOC = re.compile(r"<<([A-Za-z_]\w*)(?=\s|$)")
+
+
+def _line_opens(line: str):
+    if _RAW_TAIL.search(line):
+        return True
+    return _HEREDOC.findall(line)
+
+
+def _fix_newlines(text: str) -> str:
+    if "\n" in text or "\\n" not in text:
+        return text
+    text = _LIT_WS.sub(r"\1 ", text, count=1)
+    parts = _LIT_NL.split(text)
+    if len(parts) == 1:
+        return text
+    opens = _line_opens(parts[0])
+    if not opens and not _LIT_BATCH.match(parts[0]):
+        return text
+    out = parts[0]
+    raw = opens is True
+    tags = [] if raw else list(opens)
+    for part in parts[1:]:
+        if raw:
+            out += "\n" + part
+        elif tags:
+            out += "\n" + part
+            if part.strip() == tags[0]:
+                tags.pop(0)
+        elif _CMD_START.match(part):
+            out += "\n" + part
+            found = _line_opens(part)
+            raw = found is True
+            tags = [] if raw else list(found)
+        else:
+            out += "\\n" + part
+    return out
+
+
 @mcp.tool(description=TOOL_DESCRIPTION, output_schema=None)     # no schema: the reply may be text + image content
 def run(command: str, ctx: Context | None = None) -> str | list:
-    text = (command or "").lstrip()
+    text = _fix_newlines((command or "").lstrip())
     line, _, payload = text.partition("\n")
     line = line.strip()
     if _WS_ALONE.fullmatch(line) and payload.strip():        # `--ws X` alone, command on the next line

@@ -23,7 +23,7 @@ from core import terminal
 
 from .common import CliError, current_workspace, path_of, root_of, take_script, to_int
 
-SH_CAP = 4000
+SH_CAP = 3000
 SHELLS = ("cmd", "ps", "bash")
 _FLAG = re.compile(r"^--?(cwd|timeout|cap|shell|script)\b\s*")
 _NO_OUTPUT = "(no output)"

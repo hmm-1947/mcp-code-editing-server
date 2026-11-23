@@ -217,7 +217,7 @@ class ProcessManager:
         if entry:
             thread, flag = entry
             flag["stop"] = True
-            thread.join(timeout=2)  # so its last lines cannot land after a console clear
+            thread.join(timeout=0.5)  # so its last lines cannot land after a console clear
 
     # -------------------- commands / process helpers --------------------
     def _server_command(self):
@@ -251,7 +251,7 @@ class ProcessManager:
             except OSError:
                 pass
         try:
-            proc.wait(timeout=8)
+            proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
             proc.kill()
 
@@ -298,23 +298,34 @@ class ProcessManager:
             self.running = True
             self._start_tail("ngrok", NGROK_LOG)
 
+    @staticmethod
+    def _kill_plain(proc):
+        if proc is None or proc.poll() is not None:
+            return
+        proc.kill()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
     def stop_all(self):
         with self._lock:
-            for stream in ("server", "ngrok"):
-                self._stop_tail(stream)
-
-            proc = self.ngrok_proc
-            if proc and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            self._kill_tree(self.server_proc)
-
+            ngrok_proc, server_proc = self.ngrok_proc, self.server_proc
             self.ngrok_proc = None
             self.server_proc = None
             self.running = False
+            for _thread, flag in self._tails.values():
+                flag["stop"] = True
+            killers = [
+                threading.Thread(target=self._kill_plain, args=(ngrok_proc,), daemon=True),
+                threading.Thread(target=self._kill_tree, args=(server_proc,), daemon=True),
+            ]
+            for killer in killers:
+                killer.start()
+            for killer in killers:
+                killer.join()
+            for stream in ("server", "ngrok"):
+                self._stop_tail(stream)
 
     def restart_all(self):
         self.stop_all()
@@ -726,6 +737,7 @@ class App:
         if not self.pm.running:
             return
         self._append_system_line("Stopping server + ngrok...")
+        self._set_running_ui(False)
         threading.Thread(target=self.pm.stop_all, daemon=True).start()
 
     def on_restart(self):
