@@ -161,6 +161,8 @@ class ProcessManager:
         self.server_log_fh = None
         self.ngrok_log_fh = None
         self.running = False
+        self.auth_mode = "password"
+        self.active_auth_mode = None
         self._tails = {}  # stream name -> (thread, stop flag)
         self.log_callback = log_callback  # called as log_callback(stream_name, line)
         self.clear_callback = None  # called with no args right before a fresh start
@@ -221,9 +223,10 @@ class ProcessManager:
 
     # -------------------- commands / process helpers --------------------
     def _server_command(self):
+        options = ["--port", str(NGROK_PORT), "--auth-mode", self.active_auth_mode or self.auth_mode]
         if app_paths.FROZEN:
-            return [str(PROJECT_DIR / f"cody-server{EXE_SUFFIX}"), "--port", str(NGROK_PORT)]
-        return [str(VENV_PYTHON), str(SERVER_SCRIPT), "--port", str(NGROK_PORT)]
+            return [str(PROJECT_DIR / f"cody-server{EXE_SUFFIX}"), *options]
+        return [str(VENV_PYTHON), str(SERVER_SCRIPT), *options]
 
     @staticmethod
     def _ngrok_command():
@@ -258,6 +261,7 @@ class ProcessManager:
     def _spawn_server(self):
         """Start the server. Caller holds the lock and has opened the server log."""
         self.server_log_fh.write(f"\n--- started {self._timestamp()} (port {NGROK_PORT}) ---\n")
+        self.active_auth_mode = self.auth_mode
         self.server_proc = subprocess.Popen(
             self._server_command(),
             cwd=str(PROJECT_DIR),
@@ -420,9 +424,16 @@ class App:
         self.status_text = tk.StringVar(value="Stopped")
         self.ngrok_url_text = tk.StringVar(value="ngrok URL: —")
         self.password_text = tk.StringVar(value="—")
+        self.auth_setting = app_paths.data_dir() / "gui-auth-mode"
+        try:
+            password_required = self.auth_setting.read_text(encoding="utf-8").strip() != "token"
+        except OSError:
+            password_required = True
+        self.password_required = tk.BooleanVar(value=password_required)
         self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
 
         self.pm = ProcessManager(log_callback=self._on_log_line)
+        self.pm.auth_mode = "password" if password_required else "token"
         self.pm.clear_callback = self._on_logs_cleared
 
         self._build_style()
@@ -615,6 +626,12 @@ class App:
             ngrok_label_frame, textvariable=self.password_text, bg=BG_PANEL, fg=ACCENT, font=(MONO_FONT, 11, "bold")
         )
         self.password_label.pack(anchor="w")
+        ttk.Checkbutton(
+            ngrok_label_frame,
+            text="Require OAuth password (takes effect on restart)",
+            variable=self.password_required,
+            command=self.on_toggle_password,
+        ).pack(anchor="w", pady=(4, 0))
 
         bottom_row = tk.Frame(footer, bg=BG_PANEL)
         bottom_row.pack(fill="x", padx=12, pady=(2, 10))
@@ -648,6 +665,11 @@ class App:
             padx=10,
         )
         self.copy_pw_btn.pack(side="left", padx=(8, 0))
+        tk.Button(
+            bottom_row, text="Copy bearer token", command=self.copy_token,
+            bg=BG_PANEL, fg=ACCENT, activebackground="#33353a", activeforeground=ACCENT,
+            borderwidth=1, relief="solid", font=(UI_FONT, 9), padx=10,
+        ).pack(side="left", padx=(8, 0))
 
         autostart_chk = ttk.Checkbutton(
             bottom_row,
@@ -744,6 +766,23 @@ class App:
         self._append_system_line("Restarting server + ngrok...")
         threading.Thread(target=self.pm.restart_all, daemon=True).start()
 
+    def on_toggle_password(self):
+        mode = "password" if self.password_required.get() else "token"
+        try:
+            self.auth_setting.parent.mkdir(parents=True, exist_ok=True)
+            self.auth_setting.write_text(mode, encoding="utf-8")
+        except OSError as error:
+            self._append_system_line(f"Could not save authentication mode: {error}")
+            self.password_required.set(self.pm.auth_mode == "password")
+            return
+        self.pm.auth_mode = mode
+
+    def copy_token(self):
+        token = self._read_credential("token")
+        if token:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(token)
+
     def on_toggle_autostart(self):
         try:
             set_autostart(self.autostart_var.get())
@@ -757,13 +796,13 @@ class App:
             self.root.clipboard_clear()
             self.root.clipboard_append(url)
 
-    def _read_password(self):
-        env = os.environ.get("CODY_AUTH_PASSWORD")
+    def _read_credential(self, name):
+        env = os.environ.get(f"CODY_AUTH_{name.upper()}")
         if env:
             return env
         try:
             data = json.loads((app_paths.data_dir() / "auth_token.json").read_text(encoding="utf-8"))
-            return data.get("password") or ""
+            return data.get(name) or ""
         except (OSError, ValueError):
             return ""
 
@@ -972,7 +1011,7 @@ class App:
 
         # once we have the URL, poll rarely (just to notice a stop/crash);
         # otherwise poll frequently while waiting for the tunnel to come up
-        self.password_text.set((self._read_password() or "—") if running else "—")
+        self.password_text.set((self._read_credential("password") or "—") if running else "—")
 
         next_delay = 15000 if already_have_url else 2000
         self.root.after(next_delay, self._poll_status)

@@ -25,6 +25,12 @@ server on port 8001 together with an ngrok tunnel.
 Expose it to a remote client with a tunnel (e.g. ngrok) and add the URL to the
 client's custom MCP configuration.
 
+For remote clients that can send an authorization header, clear **Require OAuth password**
+in the GUI and restart the server, or start it with `--auth-mode token`. Use
+**Copy bearer token** to save the credential in your client as the value of
+`Authorization: Bearer <token>`. Clients that use browser-based OAuth can
+keep **Require OAuth password** enabled.
+
 ## Building the installer
 
 ```powershell

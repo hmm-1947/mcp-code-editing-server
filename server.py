@@ -210,16 +210,20 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8002)
     parser.add_argument("--path", default=os.environ.get("CODY_MCP_PATH", "/mcp"))
+    parser.add_argument("--auth-mode", choices=("password", "token"))
     arguments = parser.parse_args()
     _warm_up()
     if arguments.transport == "stdio":
         mcp.run(transport="stdio")
     else:
-        provider, creds = build_auth(arguments.port)
+        provider, creds = build_auth(arguments.port, arguments.auth_mode)
         _print_banner()
         if provider is not None:
             mcp.auth = provider
-            print(f"[auth] OAuth enabled | server url: {creds['url']}/mcp", file=sys.stderr, flush=True)
+            if creds is None:
+                print("[auth] Bearer token required", file=sys.stderr, flush=True)
+            else:
+                print(f"[auth] OAuth enabled | server url: {creds['url']}/mcp", file=sys.stderr, flush=True)
         else:
             print("[auth] disabled (CODY_AUTH=off): anyone with the URL can run commands", file=sys.stderr, flush=True)
 

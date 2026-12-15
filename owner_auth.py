@@ -7,7 +7,7 @@ import time
 import urllib.request
 from urllib.parse import urlencode, urlparse
 
-from fastmcp.server.auth import AccessToken
+from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
 from mcp.server.auth.provider import AccessToken as StoredAccessToken
 from mcp.server.auth.provider import AuthorizeError, RefreshToken
@@ -250,9 +250,22 @@ class OwnerOAuthProvider(InMemoryOAuthProvider):
         return routes
 
 
-def build_auth(port: int):
-    if not auth_enabled():
+class OwnerTokenVerifier(TokenVerifier):
+    def __init__(self, token: str):
+        super().__init__()
+        self._token = token.encode()
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if hmac.compare_digest(token.encode(), self._token):
+            return AccessToken(token=token, client_id="owner", scopes=[])
+        return None
+
+
+def build_auth(port: int, mode: str | None = None):
+    if mode is None and not auth_enabled():
         return None, None
+    if mode == "token":
+        return OwnerTokenVerifier(load_credentials()["token"]), None
     creds = load_credentials()
     base_url = resolve_public_url(port)
     return OwnerOAuthProvider(base_url, creds["password"], creds["token"]), {**creds, "url": base_url}
