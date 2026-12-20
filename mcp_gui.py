@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import threading
+import webbrowser
 import time
 from pathlib import Path
 from queue import Queue, Empty
@@ -25,9 +26,13 @@ import tkinter as tk
 from tkinter import ttk, font as tkfont
 
 import app_paths
+import updater
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+
+KOFI_URL = "https://ko-fi.com/joshuastar"
+KOFI_RED = "#FF5E5B"
 
 if IS_WIN:
     import winreg
@@ -516,6 +521,20 @@ class App:
 
         ttk.Label(header, text="Cody MCP Server", style="Title.TLabel").pack(side="left")
 
+        kofi = tk.Frame(header, bg=KOFI_RED, cursor="hand2")
+        kofi.pack(side="right", padx=(12, 0))
+        kofi_icon = tk.Canvas(kofi, width=24, height=20, bg=KOFI_RED, highlightthickness=0, cursor="hand2")
+        kofi_icon.pack(side="left", padx=(8, 2), pady=4)
+        self._draw_kofi_icon(kofi_icon)
+        kofi_text = tk.Label(kofi, text="Ko-fi", bg=KOFI_RED, fg="#ffffff", font=(UI_BOLD, 9), cursor="hand2")
+        kofi_text.pack(side="left", padx=(0, 10))
+        for w in (kofi, kofi_icon, kofi_text):
+            w.bind("<Button-1>", lambda e: webbrowser.open(KOFI_URL))
+        self.update_btn = tk.Label(header, text="", bg=BG, fg=ACCENT, font=(UI_BOLD, 9), cursor="hand2")
+        self._update_info = None
+        self._update_win = None
+        self.update_btn.bind("<Button-1>", lambda e: self._open_update_dialog(self._update_info))
+
         self.status_dot = tk.Canvas(header, width=12, height=12, bg=BG, highlightthickness=0)
         self.status_dot.pack(side="right", padx=(0, 6), pady=4)
         self._draw_dot(RED)
@@ -679,7 +698,116 @@ class App:
         )
         autostart_chk.pack(side="right")
 
+        threading.Thread(target=self._check_update, daemon=True).start()
         self._set_running_ui(False)
+
+    def _check_update(self):
+        info = updater.check()
+        if info and info["available"]:
+            self.root.after(0, lambda: self._show_update(info))
+
+    def _show_update(self, info):
+        self.update_btn.configure(text=f"Update {info['version']} available")
+        self.update_btn.pack(side="right", padx=(0, 14))
+        self._update_info = info
+        if self.root.state() != "withdrawn":
+            self._open_update_dialog(info)
+
+    def _open_update_dialog(self, info):
+        if not info:
+            return
+        if self._update_win is not None and self._update_win.winfo_exists():
+            self._update_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        self._update_win = win
+        win.title("Cody update")
+        win.configure(bg=BG_PANEL)
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        style = ttk.Style()
+        style.configure("Update.Horizontal.TProgressbar", troughcolor=BG, background=ACCENT, borderwidth=0)
+
+        tk.Label(win, text="A new update is available for Cody", bg=BG_PANEL, fg=FG, font=(UI_BOLD, 13)).pack(
+            anchor="w", padx=22, pady=(20, 4)
+        )
+        tk.Label(
+            win,
+            text=f"Version {info['version']} is ready. You have {info['current']}.",
+            bg=BG_PANEL, fg=FG_DIM, font=(UI_FONT, 10),
+        ).pack(anchor="w", padx=22)
+        status = tk.StringVar(value="It installs automatically and the server restarts by itself.")
+        tk.Label(
+            win, textvariable=status, bg=BG_PANEL, fg=FG_DIM, font=(UI_FONT, 9), wraplength=380, justify="left"
+        ).pack(anchor="w", padx=22, pady=(12, 8))
+        bar = ttk.Progressbar(win, length=380, mode="determinate", style="Update.Horizontal.TProgressbar")
+
+        row = tk.Frame(win, bg=BG_PANEL)
+        row.pack(fill="x", padx=22, pady=(10, 20))
+        dl_btn = tk.Button(
+            row, text="Download and install", bg=ACCENT, fg="#111", activebackground=ACCENT_DARK,
+            activeforeground="#111", relief="flat", borderwidth=0, font=(UI_BOLD, 10), padx=14, pady=7,
+        )
+        later_btn = tk.Button(
+            row, text="Ask me later", bg=BG, fg=FG_DIM, activebackground="#33353a", activeforeground=FG,
+            relief="flat", borderwidth=0, font=(UI_FONT, 10), padx=14, pady=7, command=win.destroy,
+        )
+        dl_btn.pack(side="left")
+        later_btn.pack(side="left", padx=(10, 0))
+
+        def progress(done, total):
+            if total:
+                self.root.after(0, lambda: bar.configure(value=done * 100 / total))
+
+        def fail(message):
+            status.set(f"Update failed: {message}")
+            dl_btn.configure(state="normal", text="Try again")
+            later_btn.configure(state="normal")
+
+        def finish(path):
+            status.set("Installing the update...")
+            try:
+                result = updater.install(path)
+            except Exception as exc:
+                fail(str(exc))
+                return
+            if result == "restart":
+                self.quit_app()
+                return
+            status.set(result)
+            later_btn.configure(state="normal", text="Close")
+
+        def work():
+            try:
+                path = updater.download(info, progress)
+            except Exception as exc:
+                message = str(exc)
+                self.root.after(0, lambda: fail(message))
+                return
+            self.root.after(0, lambda: finish(path))
+
+        def start():
+            if not app_paths.FROZEN:
+                webbrowser.open(updater.SITE_URL)
+                win.destroy()
+                return
+            dl_btn.configure(state="disabled")
+            later_btn.configure(state="disabled")
+            bar.configure(value=0)
+            bar.pack(anchor="w", padx=22, before=row)
+            status.set("Downloading...")
+            threading.Thread(target=work, daemon=True).start()
+
+        dl_btn.configure(command=start)
+
+
+    def _draw_kofi_icon(self, c):
+        c.create_polygon(1, 4, 17, 4, 15, 17, 3, 17, fill="#ffffff", outline="#ffffff", smooth=False)
+        c.create_arc(13, 6, 22, 14, start=-90, extent=180, style="arc", outline="#ffffff", width=2)
+        c.create_oval(5, 7, 9, 11, fill=KOFI_RED, outline=KOFI_RED)
+        c.create_oval(9, 7, 13, 11, fill=KOFI_RED, outline=KOFI_RED)
+        c.create_polygon(5, 10, 13, 10, 9, 14, fill=KOFI_RED, outline=KOFI_RED)
 
     def _draw_dot(self, color):
         self.status_dot.delete("all")
