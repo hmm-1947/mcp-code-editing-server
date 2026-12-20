@@ -1,0 +1,43 @@
+name: Build Linux DEB
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y python3-venv binutils ripgrep
+
+      - name: Build DEB
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) VERSION="0.0.0-${GITHUB_SHA::7}" ;; esac
+          bash packaging/build_deb.sh "$VERSION"
+
+      - name: Smoke test
+        run: venv/bin/python packaging/smoke_test.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CodyMCPServer-deb
+          path: packaging/installer_output/*.deb
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packaging/installer_output/*.deb
