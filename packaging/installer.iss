@@ -5,7 +5,7 @@
   #define AppVersion "1.0.0"
 #endif
 #define AppName "Cody MCP Server"
-#define AppExe  "coloredfinalmcp.exe"
+#define AppExe  "CodyMCPServer.exe"
 #define RegKey  "Software\CodyMCPServer"
 
 [Setup]
@@ -23,7 +23,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=installer_output
-OutputBaseFilename=coloredfinalmcp-Setup-{#AppVersion}
+OutputBaseFilename=CodyMCPServer-Setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
@@ -40,7 +40,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "autostart"; Description: "Start {#AppName} automatically when I sign in to Windows"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\coloredfinalmcp\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist_app\CodyMCPServer\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
